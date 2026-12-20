@@ -14,15 +14,27 @@ function setup() {
 }
 
 function doPost(e) {
+  let payload;
+  const formRequest = Boolean(e.parameter && e.parameter.payload);
+  try {
+    payload = JSON.parse(formRequest ? e.parameter.payload : e.postData.contents);
+  } catch (error) {
+    return response({ ok: false, error: '不正なリクエスト' });
+  }
+  const result = handleRequest_(payload);
+  if (formRequest) return formResponse_(payload.callbackNonce, result);
+  return response(result);
+}
+
+function handleRequest_(payload) {
   let lock;
   try {
-    const payload = JSON.parse(e.postData.contents);
     const expected = PropertiesService.getScriptProperties().getProperty('LOG_TOKEN');
-    if (!expected || payload.token !== expected) return response({ ok: false, error: '認証エラー' });
+    if (!expected || payload.token !== expected) return { ok: false, error: '認証エラー' };
     if (!/^[A-Za-z0-9_-]+$/.test(payload.spreadsheetId) || !Array.isArray(payload.events) || payload.events.length > 100) {
-      return response({ ok: false, error: '不正なリクエスト' });
+      return { ok: false, error: '不正なリクエスト' };
     }
-    if (!payload.events.every(validEvent)) return response({ ok: false, error: 'ログ形式エラー' });
+    if (!payload.events.every(validEvent)) return { ok: false, error: 'ログ形式エラー' };
 
     lock = LockService.getScriptLock();
     lock.waitLock(20000);
@@ -39,7 +51,7 @@ function doPost(e) {
       sheet.setColumnWidth(5, 240);
       sheet.setColumnWidth(11, 190);
     } else if (JSON.stringify(sheet.getRange(1, 1, 1, HEADERS.length).getValues()[0]) !== JSON.stringify(HEADERS)) {
-      return response({ ok: false, error: 'ログ用タブの形式が異なります' });
+      return { ok: false, error: 'ログ用タブの形式が異なります' };
     }
 
     const count = sheet.getLastRow() - 1;
@@ -58,13 +70,44 @@ function doPost(e) {
       sheet.getRange(firstRow, 1, rows.length, HEADERS.length).setValues(rows);
     }
     SpreadsheetApp.flush();
-    return response({ ok: true, accepted: payload.events.map(event => event.eventId) });
+    return { ok: true, accepted: payload.events.map(event => event.eventId) };
   } catch (error) {
     console.error('Pomodoro log request failed: ' + error.message);
-    return response({ ok: false, error: '保存先・権限・接続設定を確認してください' });
+    return { ok: false, error: '保存先・権限・接続設定を確認してください' };
   } finally {
     if (lock?.hasLock()) lock.releaseLock();
   }
+}
+
+// Fallback for browsers that block cross-origin fetch. The response contains
+// no token or log contents, and can only be delivered to the published timer.
+function formResponse_(nonce, result) {
+  if (!/^[a-f0-9-]{32,36}$/i.test(nonce || '')) return response({ ok: false, error: '不正なリクエスト' });
+  const message = JSON.stringify({ type: 'pomodoro-log-response', nonce, result }).replace(/</g, '\\u003c');
+  return HtmlService.createHtmlOutput('<!DOCTYPE html><html><body><script>' +
+    'let receiver=window.parent; for(let i=0;i<8;i++){' +
+    'receiver.postMessage(' + message + ',"https://cassandra-maker.github.io");' +
+    'if(receiver===window.top)break; receiver=receiver.parent;}' +
+    '</script></body></html>').setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}
+
+// The web-app URL can also be opened directly to test access to a spreadsheet.
+function doGet() {
+  return HtmlService.createHtmlOutput(`<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{font:16px sans-serif;max-width:560px;margin:40px auto;padding:0 20px;color:#222}input,button{box-sizing:border-box;display:block;width:100%;margin:8px 0 20px;padding:12px;font:inherit}button{cursor:pointer}</style></head><body>
+    <h2>Pomodoro ログ接続確認</h2><p>保存先とトークンを入力すると、Google側の接続を確認してログ用タブを準備します。</p>
+    <label for="sheet">保存先スプレッドシートURL</label><input id="sheet" type="url">
+    <label for="token">ログ用トークン</label><input id="token" type="password" autocomplete="off">
+    <button id="check">接続確認</button><p id="result" role="status"></p>
+    <script>document.getElementById('check').onclick=function(){const result=document.getElementById('result');result.textContent='確認中…';this.disabled=true;
+    const done=msg=>{result.textContent=msg;document.getElementById('check').disabled=false;};
+    google.script.run.withSuccessHandler(value=>done(value.ok?'接続成功：ログ用タブとヘッダーを確認しました':value.error)).withFailureHandler(()=>done('Google側で接続エラーが発生しました')).verifyConnection(document.getElementById('sheet').value,document.getElementById('token').value);};</script>
+    </body></html>`);
+}
+
+function verifyConnection(url, token) {
+  const match = /^https:\/\/docs\.google\.com\/spreadsheets\/d\/([A-Za-z0-9_-]+)(?:\/|$)/.exec(String(url).trim());
+  if (!match) return { ok: false, error: '保存先スプレッドシートのURLを確認してください' };
+  return handleRequest_({ token: String(token).trim(), spreadsheetId: match[1], events: [] });
 }
 
 function validEvent(event) {

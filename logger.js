@@ -112,24 +112,68 @@ const PomodoroLogger = (() => {
         if (destination.value === 'sheets') void sync();
     }
 
+    function sendViaForm(payload, credentials) {
+        return new Promise((resolve, reject) => {
+            const nonce = createId();
+            const frame = document.createElement('iframe');
+            frame.name = 'pomodoro-log-' + nonce;
+            frame.hidden = true;
+            frame.setAttribute('aria-hidden', 'true');
+            const form = document.createElement('form');
+            form.method = 'POST';
+            form.action = credentials.url;
+            form.target = frame.name;
+            form.hidden = true;
+            const input = document.createElement('input');
+            input.type = 'hidden';
+            input.name = 'payload';
+            input.value = JSON.stringify({ ...payload, callbackNonce: nonce });
+            form.appendChild(input);
+
+            function finish(error, result) {
+                clearTimeout(timeout);
+                window.removeEventListener('message', receive);
+                form.remove();
+                frame.remove();
+                if (error) reject(error);
+                else resolve(result);
+            }
+            function receive(event) {
+                let origin;
+                try { origin = new URL(event.origin); } catch { return; }
+                const googleOrigin = origin.protocol === 'https:' && (origin.hostname === 'script.google.com' || origin.hostname.endsWith('.googleusercontent.com'));
+                if (!googleOrigin || event.data?.type !== 'pomodoro-log-response' || event.data.nonce !== nonce) return;
+                finish(null, event.data.result);
+            }
+            const timeout = setTimeout(() => finish(new Error('代替通信でも応答を確認できません。Apps Scriptを最新版に再デプロイしてください')), 30000);
+            window.addEventListener('message', receive);
+            document.body.append(frame, form);
+            try { form.submit(); } catch { finish(new Error('代替通信を開始できませんでした')); }
+        });
+    }
+
     async function send(target, events, credentials) {
         let response;
+        let result;
+        const payload = { token: credentials.token, spreadsheetId: target, events };
         try {
             const options = {
                 method: 'POST', headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
-                body: JSON.stringify({ token: credentials.token, spreadsheetId: target, events }),
+                body: JSON.stringify(payload),
                 redirect: 'follow'
             };
             if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') options.signal = AbortSignal.timeout(20000);
             response = await fetch(credentials.url, options);
         } catch (error) {
-            if (error.name === 'TimeoutError' || error.name === 'AbortError') throw new Error('Googleへの接続がタイムアウトしました');
-            throw new Error('Googleとの通信に失敗しました。デプロイの公開設定とウェブアプリURLを確認してください');
+            connectionMessage = '通常通信に失敗したため代替通信を試しています…';
+            updateStatus();
+            result = await sendViaForm(payload, credentials);
         }
-        if (!response.ok) throw new Error('HTTP ' + response.status);
-        let result;
-        try { result = await response.json(); }
-        catch { throw new Error('Apps ScriptからJSON応答がありません。ウェブアプリのデプロイ設定を確認してください'); }
+        if (response) {
+            if (!response.ok) throw new Error('HTTP ' + response.status);
+            try { result = await response.json(); }
+            catch { throw new Error('Apps ScriptからJSON応答がありません。ウェブアプリのデプロイ設定を確認してください'); }
+        }
         if (!result.ok || !Array.isArray(result.accepted)) throw new Error(result.error || 'ログの確認に失敗しました');
         const ids = new Set(result.accepted);
         for (const event of events) {
