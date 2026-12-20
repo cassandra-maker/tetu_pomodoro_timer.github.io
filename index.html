@@ -21,7 +21,9 @@
             align-items: center;
             height: 100vh;
             margin: 0;
-            overflow: hidden;
+            min-height: 100dvh;
+            height: auto;
+            overflow: auto;
         }
         .glass-card {
             background: var(--bg);
@@ -29,7 +31,9 @@
             border-radius: 50px;
             box-shadow: 20px 20px 60px var(--sh-2), -20px -20px 60px var(--sh-1);
             text-align: center;
-            width: 300px;
+            width: min(300px, calc(100vw - 64px));
+            padding: 28px;
+            margin: 20px 0;
             position: relative;
         }
         #status { font-size: 1.2rem; color: #777; margin-bottom: 20px; font-weight: bold; transition: 0.3s; }
@@ -64,6 +68,17 @@
         .btn:active { box-shadow: inset 4px 4px 8px var(--sh-2), inset -4px -4px 8px var(--sh-1); }
         .btn-primary { color: var(--accent); }
 
+        .modes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0 0 20px; }
+        .modes .btn { font-size: .85rem; margin: 0; padding: 12px 5px; }
+        .modes .btn[aria-pressed="true"] { color: var(--accent); box-shadow: inset 4px 4px 8px var(--sh-2), inset -4px -4px 8px var(--sh-1); }
+        .btn:disabled { opacity: .5; cursor: default; }
+        .sync { margin: 18px 0 24px; font-size: .8rem; text-align: left; color: #555; }
+        .sync summary { cursor: pointer; text-align: center; }
+        .sync label { display: block; margin: 12px 0 4px; }
+        .sync input, .sync select { box-sizing: border-box; width: 100%; padding: 10px; border: 1px solid var(--sh-2); border-radius: 8px; background: var(--bg); color: #444; }
+        .sync .btn { padding: 10px 14px; font-size: .8rem; }
+        #syncStatus { margin: 10px 0 0; text-align: center; overflow-wrap: anywhere; }
+
         .version-info {
             position: absolute;
             bottom: 20px;
@@ -78,7 +93,13 @@
 <body>
 
 <div class="glass-card">
-    <div id="status">集中タイム (25分)</div>
+    <div class="modes" role="group" aria-label="タイマーモード">
+        <button type="button" class="btn" data-mode="cycle" aria-pressed="true">繰り返し 25/5</button>
+        <button type="button" class="btn" data-mode="single" aria-pressed="false">単発 25+5</button>
+        <button type="button" class="btn" data-mode="focus" aria-pressed="false">集中 25分</button>
+        <button type="button" class="btn" data-mode="rest" aria-pressed="false">休憩 5分</button>
+    </div>
+    <div id="status" aria-live="polite">集中タイム (25分)</div>
     <div class="timer-container">
         <svg width="200" height="200">
             <circle class="circle-bg" cx="100" cy="100" r="90"></circle>
@@ -89,14 +110,47 @@
     <button id="startBtn" class="btn btn-primary">START</button>
     <button id="resetBtn" class="btn">RESET</button>
     
-    <div class="version-info">v4.2.0-zen</div>
+    <div class="sync">
+        <label for="logDestination">実行ログの保存先</label>
+        <select id="logDestination">
+            <option value="">選択してください</option>
+            <option value="local">ローカル保存</option>
+            <option value="sheets">Googleスプレッドシート</option>
+            <option value="none">ログ機能を使わない（試しにまず使ってみる）</option>
+        </select>
+        <div id="sheetSettings" hidden>
+        <label for="sheetUrl">保存先スプレッドシートのURL</label>
+        <input id="sheetUrl" type="url" autocomplete="off" placeholder="https://docs.google.com/spreadsheets/d/…/edit">
+        <details>
+        <summary>初回接続設定</summary>
+        <label for="logUrl">Apps Script ウェブアプリ URL</label>
+        <input id="logUrl" type="url" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec">
+        <label for="logToken">ログ用トークン</label>
+        <input id="logToken" type="password" autocomplete="off">
+        <button id="saveLogConfig" type="button" class="btn btn-primary">接続設定を保存</button>
+        </details>
+        <button id="retryLog" type="button" class="btn">接続確認・再同期</button>
+        </div>
+        <button id="exportLog" type="button" class="btn">ローカル履歴 CSV</button>
+        <p id="syncStatus" role="status"></p>
+    </div>
+    <div class="version-info">v4.3.0-zen</div>
 </div>
 
+<script src="logger.js"></script>
 <script>
     let timeLeft = 25 * 60;
     let totalTime = 25 * 60;
     let timerId = null;
     let isWorking = true;
+    let mode = 'cycle';
+    let runId = null;
+    let deadline = 0;
+    let remainingMillis = timeLeft * 1000;
+    let completed = false;
+    const modeButtons = [...document.querySelectorAll('[data-mode]')];
+    const statusLabel = document.getElementById('status');
+    const startButton = document.getElementById('startBtn');
 
     let audioCtx = null;
     let noiseSource = null;
@@ -190,56 +244,140 @@
         }
     }
 
-    function switchMode() {
-        if (isWorking) {
-            navigator.vibrate(VIBRATE_WORK_END);
-            stopNoise(); 
-            isWorking = false;
-            timeLeft = 5 * 60;
-            document.getElementById('status').textContent = "瞑想休憩 (5分)";
-            document.getElementById('status').style.color = "var(--rest)";
-            playBuddhistBowl(); // 休憩開始の音
-            startBreakDrone();
-        } else {
-            navigator.vibrate(VIBRATE_REST_END);
-            stopBreakSound();
-            isWorking = true;
-            timeLeft = 25 * 60;
-            document.getElementById('status').textContent = "集中タイム (25分)";
-            document.getElementById('status').style.color = "var(--accent)";
-            startNoise(); 
-        }
-        totalTime = timeLeft;
+    function setPhase(working) {
+        isWorking = working;
+        timeLeft = totalTime = working ? 25 * 60 : 5 * 60;
+        remainingMillis = timeLeft * 1000;
+        statusLabel.textContent = working ? '集中タイム (25分)' : '瞑想休憩 (5分)';
+        statusLabel.style.color = working ? 'var(--accent)' : 'var(--rest)';
         updateDisplay();
     }
 
-    document.getElementById('startBtn').addEventListener('click', function() {
-        if (!timerId) {
+    function recordEvent(event) {
+        PomodoroLogger.record({
+            runId: runId || '', mode, phase: isWorking ? 'focus' : 'rest', event,
+            remainingSeconds: timeLeft, elapsedSeconds: totalTime - timeLeft
+        });
+    }
+
+    function stopSounds() {
+        stopNoise();
+        stopBreakSound();
+    }
+
+    function playPhaseSound() {
+        // A browser's audio policy must not prevent the timer or logging.
+        try {
             if (isWorking) startNoise();
             else startBreakDrone();
-            
-            timerId = setInterval(() => {
-                timeLeft--;
-                updateDisplay();
-                
-                // 休憩中のスケジュールチェック
-                if (!isWorking) checkBreakSchedule(timeLeft);
+        } catch (error) { console.warn('Audio unavailable', error); }
+    }
 
-                if (timeLeft <= 0) switchMode();
-            }, 1000);
-            this.textContent = "PAUSE";
-        } else {
+    function notifyPhaseEnd() {
+        stopSounds();
+        if (typeof navigator.vibrate === 'function') {
+            navigator.vibrate(isWorking ? VIBRATE_WORK_END : VIBRATE_REST_END);
+        }
+        try { playBuddhistBowl(); } catch (error) { console.warn('Audio unavailable', error); }
+    }
+
+    function updateControls() {
+        for (const button of modeButtons) {
+            button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
+            button.disabled = Boolean(runId);
+        }
+        startButton.textContent = timerId !== null ? 'PAUSE' : runId ? 'RESUME' : 'START';
+        PomodoroLogger.setLocked(Boolean(runId));
+        startButton.disabled = !runId && !PomodoroLogger.canStart();
+    }
+
+    function switchMode() {
+        recordEvent('phase_end');
+        notifyPhaseEnd();
+        const nextPhase = mode === 'cycle' || (mode === 'single' && isWorking);
+        if (!nextPhase) {
             clearInterval(timerId);
             timerId = null;
-            stopNoise();
-            stopBreakSound();
-            this.textContent = "RESUME";
+            recordEvent('complete');
+            runId = null;
+            completed = true;
+            statusLabel.textContent = '完了';
+            updateControls();
+            return;
         }
+        setPhase(!isWorking);
+        deadline = Date.now() + remainingMillis;
+        recordEvent('phase_start');
+        playPhaseSound();
+    }
+
+    function tick() {
+        if (timerId === null) return;
+        const previousTime = timeLeft;
+        remainingMillis = Math.max(0, deadline - Date.now());
+        timeLeft = Math.ceil(remainingMillis / 1000);
+        if (timeLeft !== previousTime) {
+            updateDisplay();
+            if (!isWorking) {
+                try { checkBreakSchedule(timeLeft); } catch (error) { console.warn('Audio unavailable', error); }
+            }
+        }
+        if (timeLeft === 0) switchMode();
+    }
+
+    function resetTimer() {
+        if (timerId !== null) tick();
+        if (PomodoroLogger.canStart()) recordEvent('reset');
+        clearInterval(timerId);
+        timerId = null;
+        runId = null;
+        completed = false;
+        stopSounds();
+        setPhase(mode !== 'rest');
+        updateControls();
+    }
+
+    for (const button of modeButtons) {
+        button.addEventListener('click', () => {
+            if (runId || mode === button.dataset.mode) return;
+            mode = button.dataset.mode;
+            completed = false;
+            setPhase(mode !== 'rest');
+            recordEvent('mode_change');
+            updateControls();
+        });
+    }
+
+    startButton.addEventListener('click', () => {
+        if (timerId !== null) {
+            tick();
+            if (timerId === null) return;
+            clearInterval(timerId);
+            timerId = null;
+            stopSounds();
+            recordEvent('pause');
+        } else {
+            if (!runId) {
+                if (!PomodoroLogger.canStart()) return;
+                if (completed) setPhase(mode !== 'rest');
+                completed = false;
+                runId = PomodoroLogger.createId();
+                recordEvent('start');
+                recordEvent('phase_start');
+            } else {
+                recordEvent('resume');
+            }
+            deadline = Date.now() + remainingMillis;
+            timerId = setInterval(tick, 250);
+            playPhaseSound();
+        }
+        updateControls();
     });
 
-    document.getElementById('resetBtn').addEventListener('click', () => {
-        location.reload();
-    });
+    document.getElementById('resetBtn').addEventListener('click', resetTimer);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
+    document.addEventListener('pomodoro-log-settings', updateControls);
+    updateControls();
 
     if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {
