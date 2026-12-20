@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pomodoro-v4.3.0-ZEN';
+const CACHE_NAME = 'pomodoro-v4.3.1-ZEN';
 const ASSETS = ['./', './index.html', './manifest.json', './icon.png', './logger.js'];
 
 self.addEventListener('install', (event) => {

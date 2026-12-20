@@ -72,7 +72,7 @@ const PomodoroLogger = (() => {
         const parts = [];
         if (destination.value === 'local') parts.push(`ローカル履歴 ${storedLocal}件`);
         else if (destination.value === 'none') parts.push('今回の操作ログは記録しません');
-        else if (destination.value === 'sheets') parts.push(connectionMessage || 'URLと初回接続設定を入力してください');
+        else if (destination.value === 'sheets') parts.push(connectionMessage || sheetSettingsError() || '接続確認・再同期を押してください');
         else parts.push('開始前にログ保存方法を選択してください');
         if (pending) parts.push(`Sheets 未送信 ${pending}件`);
         if (memory.size) parts.push('端末保存に失敗しています。ページを閉じる前に同期・CSV出力してください');
@@ -84,6 +84,13 @@ const PomodoroLogger = (() => {
         connectionMessage = '';
         updateStatus();
         document.dispatchEvent(new Event('pomodoro-log-settings'));
+    }
+
+    function sheetSettingsError() {
+        if (!spreadsheetId()) return '保存先のGoogleスプレッドシートURLを入力してください';
+        if (!validEndpoint()) return '初回接続設定に /exec で終わるウェブアプリURLを入力してください';
+        if (!token.value.trim()) return '初回接続設定にログ用トークンを入力してください';
+        return '';
     }
 
     function record(data) {
@@ -106,13 +113,23 @@ const PomodoroLogger = (() => {
     }
 
     async function send(target, events, credentials) {
-        const response = await fetch(credentials.url, {
-            method: 'POST', headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
-            body: JSON.stringify({ token: credentials.token, spreadsheetId: target, events }),
-            redirect: 'follow', signal: AbortSignal.timeout(20000)
-        });
+        let response;
+        try {
+            const options = {
+                method: 'POST', headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+                body: JSON.stringify({ token: credentials.token, spreadsheetId: target, events }),
+                redirect: 'follow'
+            };
+            if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') options.signal = AbortSignal.timeout(20000);
+            response = await fetch(credentials.url, options);
+        } catch (error) {
+            if (error.name === 'TimeoutError' || error.name === 'AbortError') throw new Error('Googleへの接続がタイムアウトしました');
+            throw new Error('Googleとの通信に失敗しました。デプロイの公開設定とウェブアプリURLを確認してください');
+        }
         if (!response.ok) throw new Error('HTTP ' + response.status);
-        const result = await response.json();
+        let result;
+        try { result = await response.json(); }
+        catch { throw new Error('Apps ScriptからJSON応答がありません。ウェブアプリのデプロイ設定を確認してください'); }
         if (!result.ok || !Array.isArray(result.accepted)) throw new Error(result.error || 'ログの確認に失敗しました');
         const ids = new Set(result.accepted);
         for (const event of events) {
@@ -132,23 +149,23 @@ const PomodoroLogger = (() => {
         try {
             const targets = new Set(pending.map(event => event.spreadsheetId));
             if (force) targets.add(spreadsheetId());
-            let failed = false;
+            let failure = '';
             for (const target of targets) {
                 const batch = pending.filter(event => event.spreadsheetId === target);
                 try {
                     if (!batch.length) await send(target, [], credentials);
                     for (let index = 0; index < batch.length; index += 100) await send(target, batch.slice(index, index + 100), credentials);
                 } catch (error) {
-                    failed = true;
+                    if (!failure) failure = error.message;
                     console.warn('Pomodoro log sync failed', error.message);
                 }
             }
-            if (failed) throw new Error('未同期の保存先があります');
+            if (failure) throw new Error(failure);
             connectionMessage = 'Googleスプレッドシートに同期済み';
             retryAt = 0;
         } catch (error) {
             retryAt = Date.now() + 30000;
-            connectionMessage = '同期失敗。未送信ログは端末に保持します';
+            connectionMessage = '同期失敗：' + error.message + '。未送信ログは端末に保持します';
             console.warn('Pomodoro log sync failed', error.message);
         } finally {
             syncing = false;
@@ -170,7 +187,8 @@ const PomodoroLogger = (() => {
 
     for (const input of [destination, sheetUrl, endpoint, token]) input.addEventListener('input', settingsChanged);
     byId('saveLogConfig').addEventListener('click', () => {
-        if (!validEndpoint() || !token.value.trim()) { connectionMessage = '接続URLとトークンを確認してください'; updateStatus(); return; }
+        const settingsError = sheetSettingsError();
+        if (settingsError) { connectionMessage = settingsError; updateStatus(); return; }
         const saved = save(PREFIX + 'endpoint', endpoint.value.trim()) && save(PREFIX + 'token', token.value.trim());
         connectionMessage = saved ? '接続設定を端末に保存しました' : '接続設定の端末保存に失敗しました';
         updateStatus();
