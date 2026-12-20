@@ -1,5 +1,6 @@
 const TAB_NAME = 'Pomodoro実行ログ';
-const HEADERS = ['イベントID', '時刻(UTC)', 'UTCオフセット(分)', '端末ID', '実行ID', 'モード', 'フェーズ', '操作', '経過秒', '残り秒', '受信時刻(UTC)'];
+const HEADERS = ['イベントID', '時刻(JST)', 'UTCオフセット(分)', '端末ID', '実行ID', 'モード', 'フェーズ', '操作', '経過秒', '残り秒', '受信時刻(JST)'];
+const LEGACY_HEADERS = HEADERS.map(label => label.replace('(JST)', '(UTC)'));
 const MODES = { cycle: '繰り返し25/5', single: '単発25+5', focus: '集中25分', rest: '休憩5分' };
 const PHASES = { focus: '集中', rest: '休憩' };
 const EVENTS = { start: '開始', phase_start: 'フェーズ開始', pause: '一時停止', resume: '再開', phase_end: 'フェーズ終了', complete: '完了', reset: 'リセット', mode_change: 'モード変更' };
@@ -46,27 +47,38 @@ function handleRequest_(payload) {
       header.setFontWeight('bold').setBackground('#eeeeee');
       sheet.setFrozenRows(1);
       sheet.setColumnWidth(1, 240);
-      sheet.setColumnWidth(2, 190);
+      sheet.setColumnWidth(2, 245);
       sheet.setColumnWidth(4, 240);
       sheet.setColumnWidth(5, 240);
-      sheet.setColumnWidth(11, 190);
-    } else if (JSON.stringify(sheet.getRange(1, 1, 1, HEADERS.length).getValues()[0]) !== JSON.stringify(HEADERS)) {
-      return { ok: false, error: 'ログ用タブの形式が異なります' };
+      sheet.setColumnWidth(11, 245);
+    } else {
+      const header = sheet.getRange(1, 1, 1, HEADERS.length);
+      const current = JSON.stringify(header.getValues()[0]);
+      if (current === JSON.stringify(LEGACY_HEADERS)) {
+        migrateTimestamps_(sheet);
+        header.setValues([HEADERS]);
+        sheet.setColumnWidth(2, 245);
+        sheet.setColumnWidth(11, 245);
+      } else if (current !== JSON.stringify(HEADERS)) {
+        return { ok: false, error: 'ログ用タブの形式が異なります' };
+      }
     }
 
     const count = sheet.getLastRow() - 1;
     const existing = new Set(count ? sheet.getRange(2, 1, count, 1).getValues().flat() : []);
     const rows = [];
-    const received = new Date().toISOString();
+    const received = jstTimestamp_(new Date());
     for (const event of payload.events) {
       if (existing.has(event.eventId)) continue;
       existing.add(event.eventId);
-      rows.push([event.eventId, event.timestamp, event.timezoneOffset, event.deviceId, event.runId,
+      rows.push([event.eventId, jstTimestamp_(event.timestamp), event.timezoneOffset, event.deviceId, event.runId,
         MODES[event.mode], PHASES[event.phase], EVENTS[event.event], event.elapsedSeconds, event.remainingSeconds, received]);
     }
     if (rows.length) {
       const firstRow = sheet.getLastRow() + 1;
       if (firstRow + rows.length - 1 > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), Math.max(100, rows.length));
+      sheet.getRange(firstRow, 2, rows.length, 1).setNumberFormat('@');
+      sheet.getRange(firstRow, 11, rows.length, 1).setNumberFormat('@');
       sheet.getRange(firstRow, 1, rows.length, HEADERS.length).setValues(rows);
     }
     SpreadsheetApp.flush();
@@ -77,6 +89,25 @@ function handleRequest_(payload) {
   } finally {
     if (lock?.hasLock()) lock.releaseLock();
   }
+}
+
+function jstTimestamp_(value) {
+  const instant = new Date(value);
+  if (Number.isNaN(instant.getTime())) throw new Error('日時を変換できません');
+  return new Date(instant.getTime() + 9 * 60 * 60 * 1000).toISOString().replace(/Z$/, '+09:00');
+}
+
+function migrateTimestamps_(sheet) {
+  const count = sheet.getLastRow() - 1;
+  if (!count) return;
+  const timestampColumns = [2, 11].map(column => {
+    const range = sheet.getRange(2, column, count, 1);
+    // Explicit offsets make conversion idempotent even if a migration is retried.
+    const values = range.getValues().map(([value]) => [value === '' ? '' : jstTimestamp_(value)]);
+    return { range, values };
+  });
+  for (const { range, values } of timestampColumns) range.setNumberFormat('@').setValues(values);
+  SpreadsheetApp.flush();
 }
 
 // Fallback for browsers that block cross-origin fetch. The response contains

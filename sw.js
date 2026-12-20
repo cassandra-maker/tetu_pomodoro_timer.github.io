@@ -1,5 +1,5 @@
-const CACHE_NAME = 'pomodoro-v4.3.3-ZEN';
-const ASSETS = ['./', './index.html', './manifest.json', './icon.png', './logger.js?v=4.3.3'];
+const CACHE_NAME = 'pomodoro-v4.3.4-ZEN';
+const ASSETS = ['./', './index.html', './manifest.json', './icon.png', './logger.js?v=4.3.4'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(ASSETS)).then(() => self.skipWaiting()));

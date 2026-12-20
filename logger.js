@@ -217,14 +217,18 @@ const PomodoroLogger = (() => {
         }
     }
 
+    function jstTimestamp(value) {
+        return new Date(new Date(value).getTime() + 9 * 60 * 60 * 1000).toISOString().replace(/Z$/, '+09:00');
+    }
+
     function exportCsv() {
-        const header = ['イベントID', '時刻(UTC)', 'UTCオフセット(分)', '端末ID', '実行ID', 'モード', 'フェーズ', '操作', '経過秒', '残り秒'];
-        const rows = records(LOCAL_PREFIX).map(row => [row.eventId, row.timestamp, row.timezoneOffset, row.deviceId, row.runId, row.mode, row.phase, row.event, row.elapsedSeconds, row.remainingSeconds]);
+        const header = ['イベントID', '時刻(JST)', 'UTCオフセット(分)', '端末ID', '実行ID', 'モード', 'フェーズ', '操作', '経過秒', '残り秒'];
+        const rows = records(LOCAL_PREFIX).map(row => [row.eventId, jstTimestamp(row.timestamp), row.timezoneOffset, row.deviceId, row.runId, row.mode, row.phase, row.event, row.elapsedSeconds, row.remainingSeconds]);
         const csv = [header, ...rows].map(row => row.map(value => '"' + String(value).replaceAll('"', '""') + '"').join(',')).join('\r\n');
         const url = URL.createObjectURL(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }));
         const link = document.createElement('a');
         link.href = url;
-        link.download = 'pomodoro-log-' + new Date().toISOString().slice(0, 10) + '.csv';
+        link.download = 'pomodoro-log-' + jstTimestamp(new Date()).slice(0, 10) + '.csv';
         link.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
